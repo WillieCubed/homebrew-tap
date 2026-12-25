@@ -1,0 +1,134 @@
+name: update-binary-formula
+
+on:
+  repository_dispatch:
+    types: [update-binary-formula]
+  workflow_dispatch:
+    inputs:
+      formula:
+        description: "Formula filename stem (e.g. mytool)"
+        required: true
+        type: string
+      repo:
+        description: "GitHub repository (owner/name)"
+        required: true
+        type: string
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        type: string
+      desc:
+        description: "One-line Homebrew description"
+        required: true
+        type: string
+      license:
+        description: "SPDX license identifier"
+        required: false
+        default: "MIT"
+        type: string
+      bin:
+        description: "Installed binary name (defaults to formula)"
+        required: false
+        default: ""
+        type: string
+      test_args:
+        description: "Arguments passed to the binary in brew test"
+        required: false
+        default: "--version"
+        type: string
+      test_match:
+        description: "Expected output substring in brew test (defaults to version)"
+        required: false
+        default: ""
+        type: string
+      allow_prerelease:
+        description: "Allow prerelease tags"
+        required: false
+        default: false
+        type: boolean
+      open_pr:
+        description: "Open a pull request instead of committing directly to main"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - name: Update formula from release checksums
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PAYLOAD_FORMULA: ${{ github.event.client_payload.formula || inputs.formula }}
+          PAYLOAD_REPO: ${{ github.event.client_payload.repo || inputs.repo }}
+          PAYLOAD_TAG: ${{ github.event.client_payload.tag || inputs.tag }}
+          PAYLOAD_DESC: ${{ github.event.client_payload.desc || inputs.desc }}
+          PAYLOAD_LICENSE: ${{ github.event.client_payload.license || inputs.license || 'MIT' }}
+          PAYLOAD_BIN: ${{ github.event.client_payload.bin || inputs.bin }}
+          PAYLOAD_TEST_ARGS: ${{ github.event.client_payload.test_args || inputs.test_args || '--version' }}
+          PAYLOAD_TEST_MATCH: ${{ github.event.client_payload.test_match || inputs.test_match }}
+          PAYLOAD_ALLOW_PRE: ${{ github.event.client_payload.allow_prerelease || inputs.allow_prerelease || 'false' }}
+        run: |
+          set -euo pipefail
+          args=(
+            --formula "$PAYLOAD_FORMULA"
+            --repo "$PAYLOAD_REPO"
+            --tag "$PAYLOAD_TAG"
+            --desc "$PAYLOAD_DESC"
+            --license "$PAYLOAD_LICENSE"
+            --test-args "$PAYLOAD_TEST_ARGS"
+            --fetch-from-release
+          )
+          if [[ -n "$PAYLOAD_BIN" ]]; then
+            args+=(--bin "$PAYLOAD_BIN")
+          fi
+          if [[ -n "$PAYLOAD_TEST_MATCH" ]]; then
+            args+=(--test-match "$PAYLOAD_TEST_MATCH")
+          fi
+          if [[ "$PAYLOAD_ALLOW_PRE" == "true" ]]; then
+            args+=(--allow-prerelease)
+          fi
+          python3 scripts/update_binary_formula.py "${args[@]}"
+          ruby -c "Formula/${PAYLOAD_FORMULA}.rb"
+          python3 -m unittest discover -s tests -v
+      - name: Commit formula update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAYLOAD_FORMULA: ${{ github.event.client_payload.formula || inputs.formula }}
+          PAYLOAD_TAG: ${{ github.event.client_payload.tag || inputs.tag }}
+          PAYLOAD_OPEN_PR: ${{ github.event.client_payload.open_pr || inputs.open_pr || 'false' }}
+        run: |
+          set -euo pipefail
+          formula_path="Formula/${PAYLOAD_FORMULA}.rb"
+          if git diff --quiet -- "$formula_path" && git ls-files --error-unmatch "$formula_path" >/dev/null 2>&1; then
+            echo "Formula ${formula_path} is already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          msg_file="$(mktemp)"
+          printf 'chore: bump %s to %s\n' "$PAYLOAD_FORMULA" "$PAYLOAD_TAG" > "$msg_file"
+          if [[ "$PAYLOAD_OPEN_PR" == "true" ]]; then
+            branch="chore/bump-${PAYLOAD_FORMULA}-${PAYLOAD_TAG}"
+            git checkout -b "$branch"
+            git restore --staged . && git add "$formula_path" && git commit -F "$msg_file"
+            git push -u origin "$branch"
+            gh pr create --title "chore: bump ${PAYLOAD_FORMULA} to ${PAYLOAD_TAG}" --body "Updates \`${formula_path}\` to \`${PAYLOAD_TAG}\` from release checksums."
+          else
+            git restore --staged . && git add "$formula_path" && git commit -F "$msg_file"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+          rm -f "$msg_file"
