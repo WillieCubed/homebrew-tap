@@ -83,19 +83,19 @@ jobs:
         run: |
           set -euo pipefail
           args=(
-            --formula "$PAYLOAD_FORMULA"
-            --repo "$PAYLOAD_REPO"
-            --tag "$PAYLOAD_TAG"
-            --desc "$PAYLOAD_DESC"
-            --license "$PAYLOAD_LICENSE"
-            --test-args "$PAYLOAD_TEST_ARGS"
+            "--formula=$PAYLOAD_FORMULA"
+            "--repo=$PAYLOAD_REPO"
+            "--tag=$PAYLOAD_TAG"
+            "--desc=$PAYLOAD_DESC"
+            "--license=$PAYLOAD_LICENSE"
+            "--test-args=$PAYLOAD_TEST_ARGS"
             --fetch-from-release
           )
           if [[ -n "$PAYLOAD_BIN" ]]; then
-            args+=(--bin "$PAYLOAD_BIN")
+            args+=("--bin=$PAYLOAD_BIN")
           fi
           if [[ -n "$PAYLOAD_TEST_MATCH" ]]; then
-            args+=(--test-match "$PAYLOAD_TEST_MATCH")
+            args+=("--test-match=$PAYLOAD_TEST_MATCH")
           fi
           if [[ "$PAYLOAD_ALLOW_PRE" == "true" ]]; then
             args+=(--allow-prerelease)
