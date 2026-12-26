@@ -26,6 +26,8 @@ brew untap WillieCubed/tap
 
 ## Formulae
 
+- [`burnlog`](Formula/burnlog.rb): single-binary profiler for AI coding agent spend, context bloat,
+  and ROI. `brew install WillieCubed/tap/burnlog`
 - [`claude-lms`](Formula/claude-lms.rb): run Claude Code against local models in LM Studio.
   `brew install WillieCubed/tap/claude-lms`
 - [`disk-janitor`](Formula/disk-janitor.rb): keep git worktrees from filling your disk with
