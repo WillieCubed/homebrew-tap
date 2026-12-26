@@ -1,19 +1,19 @@
 class Burnlog < Formula
   desc "Single-binary profiler for AI coding agent spend, context bloat, and ROI"
   homepage "https://github.com/WillieCubed/burnlog"
-  url "https://github.com/WillieCubed/burnlog/releases/download/v1.0.0/burnlog-v1.0.0-x86_64-unknown-linux-gnu.tar.gz"
-  sha256 "fdc1d522e34965c042a76e655b153f7f92cc2c8e6155864016292782a50615b2"
+  url "https://github.com/WillieCubed/burnlog/releases/download/v1.1.0/burnlog-v1.1.0-x86_64-unknown-linux-gnu.tar.gz"
+  sha256 "810ce78e76d836c71412c86c4ffc4e44b9513bdf899510eb6600b1cf78fd06b5"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/WillieCubed/burnlog/releases/download/v1.0.0/burnlog-v1.0.0-aarch64-apple-darwin.tar.gz"
-      sha256 "8533bf35135487560084501031b856cbbc5e39a1e701ad368cf9b4a45a239f86"
+      url "https://github.com/WillieCubed/burnlog/releases/download/v1.1.0/burnlog-v1.1.0-aarch64-apple-darwin.tar.gz"
+      sha256 "6aa8ea453305fb9d613f5779435b44d51d9441f89d8a72d47cc10129bf4293c7"
     end
 
     on_intel do
-      url "https://github.com/WillieCubed/burnlog/releases/download/v1.0.0/burnlog-v1.0.0-x86_64-apple-darwin.tar.gz"
-      sha256 "9f2f41014be68eb1e4a8ad587b02b55964f6d0cc9f3bf7f06970d70f54bb6de5"
+      url "https://github.com/WillieCubed/burnlog/releases/download/v1.1.0/burnlog-v1.1.0-x86_64-apple-darwin.tar.gz"
+      sha256 "c05e819629e19689979309ced1ea44c1da1a721b7e0b8d224737f18b48c46adb"
     end
   end
 
@@ -26,6 +26,6 @@ class Burnlog < Formula
   end
 
   test do
-    assert_match "1.0.0", shell_output("#{bin}/burnlog --version")
+    assert_match "1.1.0", shell_output("#{bin}/burnlog --version")
   end
 end
