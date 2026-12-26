@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import argparse
-import os
+import hashlib
 import re
 import sys
 import urllib.error
@@ -21,6 +21,8 @@ DEFAULT_TARGETS = {
 REQUIRED_SHA_KEYS = ("darwin_arm64", "darwin_amd64", "linux_amd64")
 FORMULA_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+FILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 PLACEHOLDER_MARKERS = ("replace", "placeholder", "todo", "changeme", "xxx")
 
@@ -29,9 +31,13 @@ class FormulaError(ValueError):
     """Raised when formula inputs or digests fail validation."""
 
 
+class NotPublishedError(FormulaError):
+    """Raised when a release does not contain the requested file."""
+
+
 def formula_class_name(formula: str) -> str:
     """Convert a kebab-case or snake_case formula name to a Ruby class name."""
-    if not FORMULA_NAME_RE.match(formula):
+    if not FORMULA_NAME_RE.fullmatch(formula):
         raise FormulaError(
             f"Invalid formula name {formula!r}: use lowercase letters, digits, '-' or '_'."
         )
@@ -45,8 +51,10 @@ def normalize_tag(tag: str, *, allow_prerelease: bool = False) -> tuple[str, str
     if not cleaned:
         raise FormulaError("Release tag must not be empty.")
     version = cleaned[1:] if cleaned.startswith("v") else cleaned
-    if not re.match(r"^[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise FormulaError(f"Release tag {cleaned!r} does not start with a semantic version.")
+    if not VERSION_RE.fullmatch(version):
+        raise FormulaError(
+            f"Release tag {cleaned!r} must look like v1.2.3 or v1.2.3-rc.1."
+        )
     if "-" in version and not allow_prerelease:
         raise FormulaError(
             f"Refusing prerelease tag {cleaned!r}; pass --allow-prerelease to override."
@@ -82,30 +90,43 @@ def parse_sha256_sidecar(text: str, label: str) -> str:
     raise FormulaError(f"Empty SHA256 sidecar for {label}.")
 
 
-def ruby_string(value: str) -> str:
-    """Escape a Python string as a double-quoted Ruby string literal."""
+def validate_file_name(value: str, label: str) -> str:
+    """Accept only names that are safe inside a URL, a shell command, and a Ruby string."""
+    if not FILE_NAME_RE.fullmatch(value):
+        raise FormulaError(
+            f"Invalid {label} {value!r}: use letters, digits, '.', '-' or '_'."
+        )
+    return value
+
+
+def ruby_escape(value: str) -> str:
+    """Escape text for use between double quotes in Ruby."""
     if "\n" in value or "\r" in value:
         raise FormulaError(f"String literal must be single-line: {value!r}")
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("#{", "\\#{")
-    return f'"{escaped}"'
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("#", "\\#")
+
+
+def ruby_string(value: str) -> str:
+    """Render text as a double-quoted Ruby string literal."""
+    return f'"{ruby_escape(value)}"'
 
 
 def release_archive_url(repo: str, tag: str, prefix: str, target: str) -> str:
     return f"https://github.com/{repo}/releases/download/{tag}/{prefix}-{tag}-{target}.tar.gz"
 
 
-def fetch_url_text(url: str, token: str | None = None) -> str:
-    headers = {"User-Agent": "WillieCubed-homebrew-tap"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(url, headers=headers)
+def fetch_url(url: str) -> bytes:
+    """Download a public file, distinguishing a missing file from a failed request."""
+    request = urllib.request.Request(url, headers={"User-Agent": "homebrew-tap-updater"})
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.read().decode("utf-8")
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.read()
     except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise NotPublishedError(f"{url} is not published.") from exc
         raise FormulaError(f"HTTP {exc.code} while fetching {url}") from exc
-    except urllib.error.URLError as exc:
-        raise FormulaError(f"Failed to fetch {url}: {exc.reason}") from exc
+    except (urllib.error.URLError, OSError) as exc:
+        raise FormulaError(f"Failed to fetch {url}: {exc}") from exc
 
 
 def fetch_release_sha256s(
@@ -113,19 +134,27 @@ def fetch_release_sha256s(
     tag: str,
     prefix: str,
     targets: dict[str, str],
-    token: str | None = None,
 ) -> dict[str, str]:
-    """Fetch `.sha256` sidecar files published on a GitHub release."""
+    """Read each target's published digest and confirm that its archive matches."""
     digests: dict[str, str] = {}
     for key, target in targets.items():
-        sidecar_url = release_archive_url(repo, tag, prefix, target) + ".sha256"
+        archive_url = release_archive_url(repo, tag, prefix, target)
         try:
-            body = fetch_url_text(sidecar_url, token=token)
-        except FormulaError:
+            sidecar = fetch_url(archive_url + ".sha256")
+        except NotPublishedError:
+            # Only a definite 404 means the platform is unsupported. Any other failure must stop
+            # the update, or a brief outage would drop the platform from the formula.
             if key in REQUIRED_SHA_KEYS:
                 raise
             continue
-        digests[key] = parse_sha256_sidecar(body, key)
+        expected = parse_sha256_sidecar(sidecar.decode("utf-8", errors="replace"), key)
+        actual = hashlib.sha256(fetch_url(archive_url)).hexdigest()
+        if actual != expected:
+            raise FormulaError(
+                f"SHA256 for {key} does not match {archive_url}: "
+                f"published {expected}, downloaded {actual}."
+            )
+        digests[key] = expected
     return digests
 
 
@@ -146,7 +175,7 @@ def render_formula(
     allow_prerelease: bool = False,
 ) -> str:
     """Render a Homebrew formula Ruby file for prebuilt release binaries."""
-    if not REPO_RE.match(repo):
+    if not REPO_RE.fullmatch(repo):
         raise FormulaError(f"Invalid GitHub repository {repo!r}: expected 'owner/repo'.")
     class_name = formula_class_name(formula)
     clean_tag, version = normalize_tag(tag, allow_prerelease=allow_prerelease)
@@ -166,37 +195,42 @@ def render_formula(
     if sha256s.get("linux_arm64"):
         normalized_shas["linux_arm64"] = validate_sha256(sha256s["linux_arm64"], "linux_arm64")
 
-    prefix = archive_prefix or formula
-    bin_name = binary or formula
+    prefix = validate_file_name(archive_prefix or formula, "archive prefix")
+    bin_name = validate_file_name(binary or formula, "binary name")
     home = homepage or f"https://github.com/{repo}"
     expected_match = test_match if test_match is not None else version
 
-    linux_blocks = [
-        "    on_intel do",
-        f'      url "{release_archive_url(repo, clean_tag, prefix, target_map["linux_amd64"])}"',
-        f'      sha256 "{normalized_shas["linux_amd64"]}"',
-        "    end",
+    linux_amd64_source = [
+        f'url "{release_archive_url(repo, clean_tag, prefix, target_map["linux_amd64"])}"',
+        f'sha256 "{normalized_shas["linux_amd64"]}"',
     ]
     if "linux_arm64" in normalized_shas:
-        linux_blocks.extend(
-            [
-                "",
-                "    on_arm do",
-                f'      url "{release_archive_url(repo, clean_tag, prefix, target_map["linux_arm64"])}"',
-                f'      sha256 "{normalized_shas["linux_arm64"]}"',
-                "    end",
-            ]
-        )
+        default_source = []
+        linux_blocks = [
+            "    on_arm do",
+            f'      url "{release_archive_url(repo, clean_tag, prefix, target_map["linux_arm64"])}"',
+            f'      sha256 "{normalized_shas["linux_arm64"]}"',
+            "    end",
+            "",
+            "    on_intel do",
+            *(f"      {line}" for line in linux_amd64_source),
+            "    end",
+        ]
+    else:
+        # Homebrew rejects the whole formula on a platform that has no URL. Making the Intel build
+        # the default gives ARM Linux a valid formula, and the requirement then refuses to install.
+        default_source = [f"  {line}" for line in linux_amd64_source]
+        linux_blocks = ["    depends_on arch: :x86_64"]
 
     command = f"#{{bin}}/{bin_name}"
     if test_args.strip():
-        command = f"{command} {test_args.strip()}"
+        command = f"{command} {ruby_escape(test_args.strip())}"
 
     lines = [
         f"class {class_name} < Formula",
         f"  desc {ruby_string(desc.strip())}",
         f"  homepage {ruby_string(home)}",
-        f"  version {ruby_string(version)}",
+        *default_source,
         f"  license {ruby_string(license_name)}",
         "",
         "  on_macos do",
@@ -257,7 +291,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--fetch-from-release",
         action="store_true",
-        help="Download .sha256 sidecar files from the GitHub Release.",
+        help="Read .sha256 files from the GitHub Release and check them against the archives.",
     )
     parser.add_argument(
         "--allow-prerelease",
@@ -274,11 +308,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print the rendered formula to stdout without writing a file.",
     )
-    parser.add_argument(
-        "--open-pr",
-        action="store_true",
-        help="Ignored here; handled by the update-binary-formula workflow.",
-    )
     return parser
 
 
@@ -287,15 +316,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         clean_tag, _ = normalize_tag(args.tag, allow_prerelease=args.allow_prerelease)
         prefix = args.archive_prefix or args.formula
+        if not REPO_RE.fullmatch(args.repo):
+            raise FormulaError(f"Invalid GitHub repository {args.repo!r}: expected 'owner/repo'.")
+        validate_file_name(prefix, "archive prefix")
 
         if args.fetch_from_release:
-            token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
             sha256s = fetch_release_sha256s(
                 args.repo,
                 clean_tag,
                 prefix,
                 DEFAULT_TARGETS,
-                token=token,
             )
         else:
             sha256s = {}

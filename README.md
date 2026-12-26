@@ -1,20 +1,18 @@
 # WillieCubed's Homebrew tap
 
-Homebrew formulae for my command-line tools. Tap it once, then install anything in it the same
-way you install any other Homebrew package.
+Homebrew formulae for my command-line tools.
 
 ## Usage
 
-```bash
-brew tap WillieCubed/tap
-brew install <formula>
-```
-
-Or in a single step:
+Install a tool by its full name:
 
 ```bash
 brew install WillieCubed/tap/<formula>
 ```
+
+The full name matters the first time. Homebrew does not load formulae from third-party taps until
+you trust them, and installing by full name [trusts that one formula](https://docs.brew.sh/Tap-Trust).
+After that, the short name works too.
 
 Update and remove as usual:
 
@@ -65,18 +63,31 @@ Compiled tools that publish per-platform archives with `.sha256` sidecars dispat
 }
 ```
 
-The [`update-binary-formula`](.github/workflows/update-binary-formula.yml) workflow calls
-[`scripts/update_binary_formula.py`](scripts/update_binary_formula.py) with `--fetch-from-release`,
-rejects prerelease tags unless `allow_prerelease` is true, rejects placeholder or invalid SHA256
-digests, checks Ruby syntax with `ruby -c`, and commits the updated formula (or opens a pull
-request when `open_pr` is true).
+The [`update-binary-formula`](.github/workflows/update-binary-formula.yml) workflow then does three
+things in order:
+
+1. It renders the formula with
+   [`scripts/update_binary_formula.py`](scripts/update_binary_formula.py), which downloads every
+   archive and stops if one does not match its published SHA256. It also stops on a prerelease tag
+   unless `allow_prerelease` is true.
+2. It runs the same Homebrew checks as CI on macOS and Linux, including installing and testing the
+   new formula.
+3. It commits the formula to `main` only when those checks pass.
+
+macOS on both architectures and Linux on x86_64 are required. ARM Linux is included when the release
+publishes an archive for it. Otherwise the formula tells ARM Linux users that it needs x86_64.
+
+To try an update without committing it, start the workflow by hand with `dry_run` enabled.
 
 ## Validation
 
-Run the local checks before opening a pull request:
+CI runs [`scripts/check_formulae.sh`](scripts/check_formulae.sh) on macOS and Linux. It checks style,
+reads every formula as every platform Homebrew supports, audits the tap, and then installs and tests
+each formula.
+
+Run the quick checks locally before opening a pull request:
 
 ```bash
-ruby -c Formula/*.rb
 python3 -m unittest discover -s tests -v
 brew style Formula/*.rb
 ```

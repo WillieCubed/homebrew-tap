@@ -5,25 +5,19 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  validate:
+  updater:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-      - name: Check Ruby formula syntax
-        run: ruby -c Formula/*.rb
       - name: Run formula updater tests
         run: python3 -m unittest discover -s tests -v
-      - name: Run brew style when Homebrew is installed
-        run: |
-          if command -v brew >/dev/null 2>&1; then
-            brew style Formula/*.rb
-          else
-            echo "Homebrew is not installed on this runner; skipping brew style."
-          fi
+
+  formulae:
+    uses: ./.github/workflows/check-formulae.yml
