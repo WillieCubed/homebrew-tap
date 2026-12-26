@@ -55,11 +55,6 @@ on:
 permissions:
   contents: read
 
-# Two releases at once would otherwise race to push to main.
-concurrency:
-  group: update-binary-formula
-  queue: max
-
 jobs:
   render:
     runs-on: ubuntu-latest
@@ -145,5 +140,11 @@ jobs:
           msg_file="$(mktemp)"
           printf 'chore: bump %s to %s\n' "$PAYLOAD_FORMULA" "$PAYLOAD_TAG" > "$msg_file"
           git restore --staged . && git add "$formula_path" && git commit -F "$msg_file"
-          git pull --rebase origin main
-          git push origin HEAD:main
+          # Another release may push to main between the rebase and the push.
+          for _ in 1 2 3; do
+            git pull --rebase origin main
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+          done
+          exit 1
