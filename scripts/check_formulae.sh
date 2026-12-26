@@ -6,21 +6,24 @@ set -euo pipefail
 tap="williecubed/tap"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 
-if (($# > 0)); then
+if (($# > 0))
+then
   names=("$@")
 else
   names=()
-  for path in "$root"/Formula/*.rb; do
-    names+=("$(basename "$path" .rb)")
+  for path in "${root}"/Formula/*.rb
+  do
+    names+=("$(basename "${path}" .rb)")
   done
 fi
 
-brew style "$tap"
+brew style "${tap}"
 # Reading each formula as every platform catches one that has no download for a platform.
-brew readall --aliases --os=all --arch=all "$tap"
-brew audit --strict --online --tap "$tap"
+brew readall --aliases --os=all --arch=all "${tap}"
+brew audit --strict --online --tap "${tap}"
 
-for name in "${names[@]}"; do
-  brew install "$tap/$name"
-  brew test "$tap/$name"
+for name in "${names[@]}"
+do
+  brew install "${tap}/${name}"
+  brew test "${tap}/${name}"
 done
