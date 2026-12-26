@@ -1,0 +1,38 @@
+name: check-formulae
+
+on:
+  workflow_call:
+    inputs:
+      formula:
+        description: "Formula to install and test (defaults to every formula)"
+        required: false
+        default: ""
+        type: string
+      artifact:
+        description: "Artifact whose files replace those in Formula/ before checking"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  homebrew:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      # This checks out the repository as a trusted tap, so actions/checkout is not needed.
+      - uses: Homebrew/actions/setup-homebrew@8cb84bb24421587dec8b6428eaff69339e71b29c
+      - if: ${{ inputs.artifact != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: Formula
+      - name: Check, install and test formulae
+        env:
+          FORMULA: ${{ inputs.formula }}
+        run: scripts/check_formulae.sh ${FORMULA:+"$FORMULA"}

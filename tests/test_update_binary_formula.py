@@ -1,9 +1,11 @@
+import hashlib
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
@@ -31,7 +33,8 @@ class UpdateBinaryFormulaTests(unittest.TestCase):
             test_match="sample-cli 1.2.3",
         )
         self.assertIn("class SampleCli < Formula", rendered)
-        self.assertIn('version "1.2.3"', rendered)
+        self.assertNotIn("version ", rendered)
+        self.assertIn("depends_on arch: :x86_64", rendered)
         self.assertIn("on_macos do", rendered)
         self.assertIn("on_linux do", rendered)
         self.assertIn(f'sha256 "{DIGEST_A}"', rendered)
@@ -73,6 +76,7 @@ class UpdateBinaryFormulaTests(unittest.TestCase):
         )
         self.assertIn("aarch64-unknown-linux-gnu", rendered)
         self.assertIn(f'sha256 "{DIGEST_D}"', rendered)
+        self.assertNotIn("depends_on arch", rendered)
 
     def test_rejects_prerelease_by_default(self):
         for bad_tag in ("v1.0.0-alpha.1", "v1.0.0-beta.2", "v2.3.4-rc.1"):
@@ -102,7 +106,8 @@ class UpdateBinaryFormulaTests(unittest.TestCase):
             },
             allow_prerelease=True,
         )
-        self.assertIn('version "1.0.0-alpha.1"', rendered)
+        self.assertIn("/v1.0.0-alpha.1/", rendered)
+        self.assertIn('assert_match "1.0.0-alpha.1"', rendered)
 
     def test_rejects_placeholder_and_invalid_sha256(self):
         bad_values = [
@@ -174,6 +179,75 @@ class UpdateBinaryFormulaTests(unittest.TestCase):
             )
             self.assertNotEqual(code, 0)
             self.assertFalse(out.exists())
+
+    def render_sample(self, **overrides):
+        options = {
+            "formula": "sample",
+            "repo": "ExampleOrg/sample",
+            "tag": "v1.0.0",
+            "desc": "Example tool",
+            "sha256s": {
+                "darwin_arm64": DIGEST_A,
+                "darwin_amd64": DIGEST_B,
+                "linux_amd64": DIGEST_C,
+            },
+        }
+        return ubf.render_formula(**{**options, **overrides})
+
+    def test_rejects_unsafe_inputs(self):
+        unsafe = [
+            {"tag": "v1.0.0junk"},
+            {"tag": 'v1.0.0"'},
+            {"tag": "v1.0.0-", "allow_prerelease": True},
+            {"tag": "v1.0.0-rc.1\nsystem", "allow_prerelease": True},
+            {"binary": 'a"b'},
+            {"binary": "a b"},
+            {"binary": "../a"},
+            {"archive_prefix": "a/b"},
+            {"repo": "ExampleOrg/sample\n"},
+            {"test_args": "--version\nsystem"},
+        ]
+        for overrides in unsafe:
+            with self.subTest(overrides), self.assertRaises(ubf.FormulaError):
+                self.render_sample(**overrides)
+
+    def test_escapes_quotes_and_interpolation_in_test_arguments(self):
+        rendered = self.render_sample(test_args='--name "a b" #{exit} #$HOME')
+        self.assertIn(
+            r'shell_output("#{bin}/sample --name \"a b\" \#{exit} \#$HOME")', rendered
+        )
+
+    def fetch_with(self, responses):
+        def fetch(url):
+            target = next(t for t in ubf.DEFAULT_TARGETS.values() if t in url)
+            result = responses.get(target, b"archive")
+            if isinstance(result, Exception):
+                raise result
+            if url.endswith(".sha256"):
+                return f"{hashlib.sha256(b'archive').hexdigest()}  sample.tar.gz\n".encode()
+            return result
+
+        with mock.patch.object(ubf, "fetch_url", fetch):
+            return ubf.fetch_release_sha256s(
+                "ExampleOrg/sample", "v1.0.0", "sample", ubf.DEFAULT_TARGETS
+            )
+
+    def test_skips_optional_platform_only_when_it_is_not_published(self):
+        arm_linux = "aarch64-unknown-linux-gnu"
+        self.assertNotIn(
+            "linux_arm64", self.fetch_with({arm_linux: ubf.NotPublishedError("404")})
+        )
+        with self.assertRaisesRegex(ubf.FormulaError, "503"):
+            self.fetch_with({arm_linux: ubf.FormulaError("HTTP 503")})
+
+    def test_requires_every_mandatory_platform(self):
+        with self.assertRaises(ubf.NotPublishedError):
+            self.fetch_with({"x86_64-apple-darwin": ubf.NotPublishedError("404")})
+
+    def test_rejects_archive_that_does_not_match_its_published_digest(self):
+        self.assertEqual(set(self.fetch_with({})), set(ubf.DEFAULT_TARGETS))
+        with self.assertRaisesRegex(ubf.FormulaError, "does not match"):
+            self.fetch_with({"x86_64-unknown-linux-gnu": b"replaced"})
 
 
 if __name__ == "__main__":
